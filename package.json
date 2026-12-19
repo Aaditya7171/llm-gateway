@@ -1,0 +1,26 @@
+{
+  "name": "rentok",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aaditya7171/llm_gateway.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/Aaditya7171/llm_gateway/issues"
+  },
+  "homepage": "https://github.com/Aaditya7171/llm_gateway#readme",
+  "private": true,
+  "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  }
+}
