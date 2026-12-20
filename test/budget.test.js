@@ -55,26 +55,22 @@ budgetTest('an empty reservation distinguishes a full key from revoked and missi
   assert.deepEqual(await reserveRequest(db, -1, 'fixture'), { error: 'inactive' })
   assert.equal(await finishRequest(db, requestId, 'failed'), true)
   const result = await db.query('SELECT active, used_requests FROM gateway_keys WHERE id = $1', [key.id])
-  assert.deepEqual(result.rows[0], { active: false, used_requests: 0 })
+  assert.deepEqual(result.rows[0], { active: false, used_requests: 1 })
 })
 
-budgetTest('duplicate failure reports can refund only the original slot once', async (db, key) => {
+budgetTest('duplicate failure reports leave one counted attempt and one final outcome', async (db, key) => {
   const { requestId } = await reserveRequest(db, key.id, 'fixture')
   const results = await Promise.all([
     finishRequest(db, requestId, 'failed'),
     finishRequest(db, requestId, 'failed')
   ])
   assert.deepEqual(results.sort(), [false, true])
-  assert.equal((await getKeyUsage(db, key.id)).used_requests, 0)
-
-  const next = await reserveRequest(db, key.id, 'fixture')
-  assert.ok(next.requestId)
-  assert.equal(await finishRequest(db, requestId, 'failed'), false)
-  assert.equal(await finishRequest(db, next.requestId, 'success'), true)
-  assert.equal(await finishRequest(db, next.requestId, 'timeout'), false)
+  assert.equal(await finishRequest(db, requestId, 'success'), false)
+  assert.deepEqual(await reserveRequest(db, key.id, 'fixture'), { error: 'exhausted' })
   const usage = await getKeyUsage(db, key.id)
   assert.equal(usage.used_requests, 1)
-  assert.equal(usage.attempts, '2')
+  assert.equal(usage.attempts, '1')
+  assert.deepEqual(await usageRows(db, key.id), [{ id: requestId, status: 'failed', estimated_usd: null }])
 })
 
 budgetTest('two database connections racing for one slot create one pending row', async (db, key) => {
@@ -98,11 +94,8 @@ budgetTest('two database connections racing for one slot create one pending row'
 })
 
 async function withChat(db, key, generate, run) {
-  const delays = []
   const app = express()
-  const handler = createChatHandler({
-    db, model: 'fixture', generate, wait: async ms => { delays.push(ms) }
-  })
+  const handler = createChatHandler({ db, model: 'fixture', generate })
   app.post('/chat', authenticate(db), express.json(), handler)
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -118,7 +111,7 @@ async function withChat(db, key, generate, run) {
   }
 
   try {
-    await run(send, delays)
+    await run(send)
   } finally {
     server.close()
     await once(server, 'close')
@@ -139,11 +132,10 @@ budgetTest('two simultaneous HTTP requests for one final slot make only one prov
     calls++
     return { text: 'ok', usage: { inputTokens: 2, outputTokens: 1, estimatedUsd: '0.00001000' } }
   }
-  await withChat(db, key, generate, async (send, delays) => {
+  await withChat(db, key, generate, async send => {
     const replies = await Promise.all([send(), send()])
     assert.deepEqual(replies.map(reply => reply.status).sort(), [200, 429])
     assert.equal(calls, 1)
-    assert.deepEqual(delays, [])
     const success = replies.find(reply => reply.status === 200)
     assert.deepEqual(await usageRows(db, key.id), [
       { id: success.body.requestId, status: 'success', estimated_usd: '0.00001000' }
@@ -167,85 +159,81 @@ budgetTest('bad input and revoked credentials never reserve or call the provider
   })
 })
 
-budgetTest('a recovered provider request spends just one slot across all retries', async (db, key) => {
+budgetTest('an unusable response costs one slot and preserves known usage', async (db, key) => {
   let calls = 0
   async function generate() {
     calls++
-    if (calls <= 3) throw Object.assign(new Error(), { status: [429, 500, 503][calls - 1] })
-    return { text: 'ok' }
+    return { text: '', usage: { inputTokens: 2, outputTokens: 0, estimatedUsd: '0.00001000' } }
   }
-  await withChat(db, key, generate, async (send, delays) => {
-    assert.equal((await send()).status, 200)
-    assert.equal(calls, 4)
-    assert.deepEqual(delays, [1000, 3000, 5000])
+  await withChat(db, key, generate, async send => {
+    assert.equal((await send()).status, 502)
+    assert.equal((await send()).status, 429)
+    assert.equal(calls, 1)
     const usage = await getKeyUsage(db, key.id)
     assert.equal(usage.used_requests, 1)
     assert.equal(usage.attempts, '1')
+    assert.equal(usage.known_usd, '0.00001000')
   })
 })
 
-budgetTest('a pending retry holds the last slot while another request is rejected', async (db, key) => {
+budgetTest('a pending provider call holds the last slot while another request is rejected', async (db, key) => {
   const started = Promise.withResolvers()
   const resume = Promise.withResolvers()
   let calls = 0
   async function generate() {
     calls++
-    if (calls === 1) throw Object.assign(new Error(), { status: 503 })
-    if (calls === 2) {
+    if (calls === 1) {
       started.resolve()
       await resume.promise
     }
     return { text: 'ok', usage: null }
   }
-  await withChat(db, key, generate, async (send, delays) => {
+  await withChat(db, key, generate, async send => {
     const first = send()
     try {
       await Promise.race([started.promise, first])
-      assert.equal(calls, 2)
+      assert.equal(calls, 1)
       const rows = await usageRows(db, key.id)
       assert.equal(rows[0].status, 'pending')
       assert.equal((await send()).status, 429)
-      assert.equal(calls, 2)
+      assert.equal(calls, 1)
     } finally {
       resume.resolve()
     }
     assert.equal((await first).status, 200)
-    assert.equal(calls, 2)
-    assert.deepEqual(delays, [1000])
+    assert.equal(calls, 1)
   })
 })
 
-budgetTest('exhausted upstream retries refund the slot while retaining failure history', async (db, key) => {
+budgetTest('upstream throttling consumes the last slot without retrying', async (db, key) => {
   let calls = 0
   async function generate() {
     calls++
-    if (calls <= 4) throw Object.assign(new Error(), { status: 429 })
-    return { text: 'ok' }
+    throw Object.assign(new Error(), { status: 429 })
   }
-  await withChat(db, key, generate, async (send, delays) => {
+  await withChat(db, key, generate, async send => {
     assert.equal((await send()).status, 503)
-    assert.equal(calls, 4)
-    assert.deepEqual(delays, [1000, 3000, 5000])
-    assert.equal((await getKeyUsage(db, key.id)).used_requests, 0)
-    assert.equal((await send()).status, 200)
+    assert.equal((await send()).status, 429)
+    assert.equal(calls, 1)
     const rows = await usageRows(db, key.id)
-    assert.deepEqual(rows.map(row => row.status), ['failed', 'success'])
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].status, 'failed')
     assert.equal(rows[0].estimated_usd, null)
     assert.equal((await getKeyUsage(db, key.id)).used_requests, 1)
   })
 })
 
-budgetTest('a timeout is refunded without retrying an ambiguous call', async (db, key) => {
+budgetTest('a timeout consumes the last slot without a second provider call', async (db, key) => {
   let calls = 0
   async function generate() {
     calls++
     throw new DOMException('fixture', 'TimeoutError')
   }
-  await withChat(db, key, generate, async (send, delays) => {
+  await withChat(db, key, generate, async send => {
     assert.equal((await send()).status, 504)
+    assert.equal((await send()).status, 429)
     assert.equal(calls, 1)
-    assert.deepEqual(delays, [])
-    assert.equal((await getKeyUsage(db, key.id)).used_requests, 0)
+    assert.equal((await getKeyUsage(db, key.id)).used_requests, 1)
     const rows = await usageRows(db, key.id)
     assert.equal(rows[0].status, 'timeout')
     assert.equal(rows[0].estimated_usd, null)
@@ -258,10 +246,9 @@ budgetTest('a rejected final write leaves a pending row and never repeats the pr
     calls++
     return { text: 'ok', usage: { inputTokens: -1 } }
   }
-  await withChat(db, key, generate, async (send, delays) => {
+  await withChat(db, key, generate, async send => {
     assert.equal((await send()).status, 503)
     assert.equal(calls, 1)
-    assert.deepEqual(delays, [])
     assert.equal((await getKeyUsage(db, key.id)).used_requests, 1)
     const rows = await usageRows(db, key.id)
     assert.equal(rows[0].status, 'pending')
