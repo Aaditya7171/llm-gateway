@@ -97,19 +97,26 @@ async function withChat(db, key, generate, run) {
   const app = createApp({ db, generate })
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  const url = `http://127.0.0.1:${server.address().port}/chat`
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  const authorization = 'Bearer ' + key.key
 
   async function send(body = { message: 'fixture' }) {
-    const response = await fetch(url, {
+    const response = await fetch(baseUrl + '/chat', {
       method: 'POST',
-      headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json' },
+      headers: { authorization, 'content-type': 'application/json' },
       body: typeof body === 'string' ? body : JSON.stringify(body)
     })
     return { status: response.status, body: await response.json() }
   }
 
+  async function readUsage() {
+    const response = await fetch(baseUrl + '/usage', { headers: { authorization } })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+
   try {
-    await run(send)
+    await run(send, readUsage)
   } finally {
     server.close()
     await once(server, 'close')
@@ -189,7 +196,7 @@ budgetTest('a partial Gemini reply records thinking tokens and consumes a single
       usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, thoughtsTokenCount: 10 }
     })
   })
-  await withChat(db, key, generate, async send => {
+  await withChat(db, key, generate, async (send, readUsage) => {
     const reply = await send()
     assert.equal(reply.status, 200)
     const { requestId } = reply.body
@@ -206,6 +213,12 @@ budgetTest('a partial Gemini reply records thinking tokens and consumes a single
       input_tokens: 100, output_tokens: 60, estimated_usd: '0.00018000'
     }])
     assert.equal((await send()).status, 429)
+    const summary = await readUsage()
+    assert.deepEqual(summary, {
+      limit: 1, used: 1, remaining: 0, successful: 1, failed: 0, pending: 0,
+      unpriced: 0, ...reply.body.usage
+    })
+    assert.deepEqual(await readUsage(), summary)
     assert.equal(calls, 1)
     assert.equal((await getKeyUsage(db, key.id)).used_requests, 1)
   })
@@ -243,19 +256,27 @@ budgetTest('a pending provider call holds the last slot while another request is
     }
     return { text: 'ok', usage: null }
   }
-  await withChat(db, key, generate, async send => {
+  await withChat(db, key, generate, async (send, readUsage) => {
     const first = send()
     try {
       await Promise.race([started.promise, first])
       assert.equal(calls, 1)
       const rows = await usageRows(db, key.id)
       assert.equal(rows[0].status, 'pending')
+      assert.deepEqual(await readUsage(), {
+        limit: 1, used: 1, remaining: 0, successful: 0, failed: 0, pending: 1,
+        unpriced: 1, inputTokens: null, outputTokens: null, estimatedUsd: null
+      })
       assert.equal((await send()).status, 429)
       assert.equal(calls, 1)
     } finally {
       resume.resolve()
     }
     assert.equal((await first).status, 200)
+    const summary = await readUsage()
+    assert.equal(summary.pending, 0)
+    assert.equal(summary.successful, 1)
+    assert.equal(summary.used, 1)
     assert.equal(calls, 1)
   })
 })
