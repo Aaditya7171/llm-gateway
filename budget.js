@@ -26,19 +26,9 @@ export async function finishRequest(db, requestId, status, usage) {
   }
 
   const result = await db.query(
-    `WITH finished AS (
-       UPDATE gateway_usage
-       SET status = $2, input_tokens = $3, output_tokens = $4, estimated_usd = $5
-       WHERE id = $1 AND status = 'pending'
-       RETURNING key_id, status
-     ), refunded AS (
-       UPDATE gateway_keys AS k
-       SET used_requests = k.used_requests - 1
-       FROM finished
-       WHERE k.id = finished.key_id AND finished.status IN ('failed', 'timeout')
-       RETURNING k.id
-     )
-     SELECT key_id FROM finished`,
+    `UPDATE gateway_usage
+     SET status = $2, input_tokens = $3, output_tokens = $4, estimated_usd = $5
+     WHERE id = $1 AND status = 'pending'`,
     [requestId, status, usage?.inputTokens, usage?.outputTokens, usage?.estimatedUsd]
   )
   return result.rowCount === 1

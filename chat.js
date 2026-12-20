@@ -1,33 +1,24 @@
-import { setTimeout as sleep } from 'node:timers/promises'
 import { finishRequest, reserveRequest } from './budget.js'
 
-const retryDelays = [1000, 3000, 5000]
 const temporaryStatuses = [429, 500, 502, 503, 504]
 
-export async function callProvider(generate, message, wait = sleep) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const result = await generate(message)
-      if (typeof result?.text !== 'string' || !result.text.trim()) {
-        return { status: 'failed', httpStatus: 502, usage: result?.usage }
-      }
-      return { status: 'success', text: result.text, usage: result.usage }
-    } catch (error) {
-      if (error?.name === 'TimeoutError') {
-        return { status: 'timeout', httpStatus: 504 }
-      }
-      if (!temporaryStatuses.includes(error?.status)) {
-        return { status: 'failed', httpStatus: 502, usage: error?.usage }
-      }
-      if (attempt === retryDelays.length) {
-        return { status: 'failed', httpStatus: 503, usage: error.usage }
-      }
-      await wait(retryDelays[attempt])
+export async function callProvider(generate, message) {
+  try {
+    const result = await generate(message)
+    if (typeof result?.text !== 'string' || !result.text.trim()) {
+      return { status: 'failed', httpStatus: 502, usage: result?.usage }
     }
+    return { status: 'success', text: result.text, usage: result.usage }
+  } catch (error) {
+    if (error?.name === 'TimeoutError') {
+      return { status: 'timeout', httpStatus: 504 }
+    }
+    const httpStatus = temporaryStatuses.includes(error?.status) ? 503 : 502
+    return { status: 'failed', httpStatus, usage: error?.usage }
   }
 }
 
-export function createChatHandler({ db, model, generate, wait }) {
+export function createChatHandler({ db, model, generate }) {
   return async function handleChat(request, response) {
     const body = request.body
     const message = typeof body?.message === 'string' ? body.message.trim() : ''
@@ -45,7 +36,7 @@ export function createChatHandler({ db, model, generate, wait }) {
       }
 
       const { requestId } = reservation
-      const result = await callProvider(generate, message, wait)
+      const result = await callProvider(generate, message)
       const saved = await finishRequest(db, requestId, result.status, result.usage)
       if (!saved) {
         return response.status(503).json({ error: 'Could not finalize request' })
