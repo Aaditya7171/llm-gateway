@@ -58,6 +58,11 @@ export async function getKeyUsage(db, keyId) {
   const result = await db.query(
     `SELECT k.id, k.request_limit, k.used_requests,
             COUNT(g.id) AS attempts,
+            COUNT(*) FILTER (WHERE g.status = 'success') AS successful,
+            COUNT(*) FILTER (WHERE g.status IN ('failed', 'timeout')) AS failed,
+            COUNT(*) FILTER (WHERE g.status = 'pending') AS pending,
+            SUM(g.input_tokens) AS input_tokens,
+            SUM(g.output_tokens) AS output_tokens,
             SUM(g.estimated_usd) AS known_usd,
             COUNT(g.id) - COUNT(g.estimated_usd) AS unpriced
      FROM gateway_keys AS k

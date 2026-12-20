@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID, createHash } from 'node:crypto'
 import { once } from 'node:events'
 import test from 'node:test'
-import express from 'express'
-import { authenticate } from '../auth.js'
+import { createApp } from '../app.js'
+import { finishRequest, reserveRequest } from '../budget.js'
 import {
   openDb, initSchema, createUser, issueKey, revokeKey, findActiveKey, getKeyUsage, getUserUsage
 } from '../db.js'
@@ -112,16 +112,11 @@ databaseTest('revocation preserves spend without disabling sibling keys or mixin
   assert.equal((await getUserUsage(db, otherOwner)).known_usd, '0.00030000')
 })
 
-async function withProtectedRoute(db, run) {
-  const app = express()
-  app.get('/check', authenticate(db), async (request, response) => {
-    const usage = await getKeyUsage(db, request.gatewayKey.id)
-    response.json(usage)
-  })
-  const server = app.listen(0, '127.0.0.1')
+async function withUsage(db, run) {
+  const server = createApp({ db }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   try {
-    await run(`http://127.0.0.1:${server.address().port}/check`)
+    await run(`http://127.0.0.1:${server.address().port}/usage`)
   } finally {
     server.close()
     await once(server, 'close')
@@ -131,7 +126,7 @@ async function withProtectedRoute(db, run) {
 databaseTest('HTTP authentication rejects missing, malformed, unknown and revoked keys', async db => {
   const revoked = await issueKey(db, await addOwner(db), 'Revoked', 2)
   await revokeKey(db, revoked.id)
-  await withProtectedRoute(db, async url => {
+  await withUsage(db, async url => {
     const headers = [
       {},
       { authorization: 'Bearer invalid' },
@@ -155,7 +150,7 @@ databaseTest('a caller cannot select another key or owner through HTTP parameter
   await addUsage(db, first.id, '0.00012000')
   await addUsage(db, sibling.id, '0.00008000')
   await addUsage(db, other.id, '0.00030000')
-  await withProtectedRoute(db, async url => {
+  await withUsage(db, async url => {
     for (const target of [sibling, other]) {
       const response = await fetch(`${url}?key_id=${target.id}&user_id=${otherOwner}`, {
         headers: { authorization: 'Bearer ' + first.key }
@@ -164,8 +159,8 @@ databaseTest('a caller cannot select another key or owner through HTTP parameter
       const body = await response.text()
       assert.ok(!body.includes(first.key))
       assert.deepEqual(JSON.parse(body), {
-        id: first.id, request_limit: 2, used_requests: 1,
-        attempts: '1', known_usd: '0.00012000', unpriced: '0'
+        limit: 2, used: 1, remaining: 1, successful: 1, failed: 0, pending: 0,
+        unpriced: 0, inputTokens: null, outputTokens: null, estimatedUsd: '0.00012000'
       })
     }
   })
@@ -177,11 +172,85 @@ test('a failed key lookup returns 503 without revealing database details', async
       throw new Error('private database details')
     }
   }
-  await withProtectedRoute(unavailable, async url => {
+  await withUsage(unavailable, async url => {
     const response = await fetch(url, {
       headers: { authorization: 'Bearer gw_' + 'b'.repeat(64) }
     })
     assert.equal(response.status, 503)
     assert.deepEqual(await response.json(), { error: 'Database unavailable' })
   })
+})
+
+databaseTest('unused keys report zero usage without a Gemini configuration', async db => {
+  const key = await issueKey(db, await addOwner(db), 'New', 3)
+  await withUsage(db, async url => {
+    const response = await fetch(url, { headers: { authorization: 'Bearer ' + key.key } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await response.json(), {
+      limit: 3, used: 0, remaining: 3, successful: 0, failed: 0, pending: 0,
+      unpriced: 0, inputTokens: 0, outputTokens: 0, estimatedUsd: '0.00000000'
+    })
+  })
+  assert.equal((await getKeyUsage(db, key.id)).attempts, '0')
+})
+
+databaseTest('mixed outcomes report known totals and count timeouts as failures', async db => {
+  const key = await issueKey(db, await addOwner(db), 'Mixed', 6)
+  const outcomes = [
+    ['success', { inputTokens: 100, outputTokens: 60, estimatedUsd: '0.00018000' }],
+    ['failed', { inputTokens: 100, outputTokens: 10, estimatedUsd: '0.00005500' }],
+    ['timeout', null],
+    ['success', { inputTokens: 5, outputTokens: null, estimatedUsd: null }]
+  ]
+  for (const [status, usage] of outcomes) {
+    const { requestId } = await reserveRequest(db, key.id, 'fixture')
+    await finishRequest(db, requestId, status, usage)
+  }
+  await reserveRequest(db, key.id, 'fixture')
+  await withUsage(db, async url => {
+    const response = await fetch(url, { headers: { authorization: 'Bearer ' + key.key } })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      limit: 6, used: 5, remaining: 1, successful: 2, failed: 2, pending: 1,
+      unpriced: 3, inputTokens: 205, outputTokens: 70, estimatedUsd: '0.00023500'
+    })
+  })
+})
+
+databaseTest('unknown usage stays null while reported zero tokens stay zero', async db => {
+  const key = await issueKey(db, await addOwner(db), 'Partial', 1)
+  const { requestId } = await reserveRequest(db, key.id, 'fixture')
+  await finishRequest(db, requestId, 'failed', { inputTokens: 0 })
+  await withUsage(db, async url => {
+    const response = await fetch(url, { headers: { authorization: 'Bearer ' + key.key } })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), {
+      limit: 1, used: 1, remaining: 0, successful: 0, failed: 1, pending: 0,
+      unpriced: 1, inputTokens: 0, outputTokens: null, estimatedUsd: null
+    })
+  })
+})
+
+test('usage rechecks active status and hides errors after authentication', async () => {
+  for (const status of [401, 503]) {
+    let queries = 0
+    const db = {
+      async query() {
+        queries++
+        if (queries === 1) return { rows: [{ id: 1, user_id: 1 }] }
+        if (status === 401) return { rows: [] }
+        throw new Error('private database details')
+      }
+    }
+    await withUsage(db, async url => {
+      const response = await fetch(url, {
+        headers: { authorization: 'Bearer gw_' + 'c'.repeat(64) }
+      })
+      assert.equal(queries, 2)
+      assert.equal(response.status, status)
+      const error = status === 401 ? 'Invalid gateway key' : 'Database unavailable'
+      assert.deepEqual(await response.json(), { error })
+    })
+  }
 })
