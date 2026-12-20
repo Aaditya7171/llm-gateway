@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import test from 'node:test'
-import { app } from '../app.js'
+import { createApp } from '../app.js'
 
 test('GET /health returns 200 and a public status without credentials', async () => {
-  const server = app.listen(0, '127.0.0.1')
+  const server = createApp().listen(0, '127.0.0.1')
   await once(server, 'listening')
 
   try {

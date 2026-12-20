@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import test from 'node:test'
-import express from 'express'
-import { authenticate } from '../auth.js'
+import { createApp } from '../app.js'
 import { finishRequest, reserveRequest } from '../budget.js'
-import { createChatHandler } from '../chat.js'
+import { createGeminiProvider } from '../gemini.js'
+import { maxMessageLength, selectModel } from '../models.js'
 import { createUser, getKeyUsage, initSchema, issueKey, openDb, revokeKey } from '../db.js'
 
 function budgetTest(name, run) {
@@ -94,9 +94,7 @@ budgetTest('two database connections racing for one slot create one pending row'
 })
 
 async function withChat(db, key, generate, run) {
-  const app = express()
-  const handler = createChatHandler({ db, model: 'fixture', generate })
-  app.post('/chat', authenticate(db), express.json(), handler)
+  const app = createApp({ db, generate })
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const url = `http://127.0.0.1:${server.address().port}/chat`
@@ -105,7 +103,7 @@ async function withChat(db, key, generate, run) {
     const response = await fetch(url, {
       method: 'POST',
       headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json' },
-      body: JSON.stringify(body)
+      body: typeof body === 'string' ? body : JSON.stringify(body)
     })
     return { status: response.status, body: await response.json() }
   }
@@ -147,10 +145,12 @@ budgetTest('two simultaneous HTTP requests for one final slot make only one prov
 budgetTest('bad input and revoked credentials never reserve or call the provider', async (db, key) => {
   let calls = 0
   await withChat(db, key, async () => { calls++ }, async send => {
-    for (const body of [{}, { message: ' ' }, { message: 1 }, { message: 'x'.repeat(4001) },
-      { message: 'fixture', model: 'override' }]) {
+    for (const body of ['{', {}, [], { message: ' ' }, { message: 1 },
+      { message: 'x'.repeat(maxMessageLength + 1) }, { message: 'fixture', model: 'override' },
+      { message: 'fixture', maxOutputTokens: 1 }, { message: 'fixture', price: 0 }]) {
       assert.equal((await send(body)).status, 400)
     }
+    assert.equal((await send({ message: 'x'.repeat(33000) })).status, 413)
     assert.equal((await getKeyUsage(db, key.id)).used_requests, 0)
     await revokeKey(db, key.id)
     assert.equal((await send()).status, 401)
@@ -159,12 +159,67 @@ budgetTest('bad input and revoked credentials never reserve or call the provider
   })
 })
 
+budgetTest('the input boundary uses one selected model in the call, reply and stored record', async (db, key) => {
+  let selected
+  let length
+  async function generate(message, model) {
+    selected = model
+    length = message.length
+    return { text: 'ok' }
+  }
+  await withChat(db, key, generate, async send => {
+    const reply = await send({ message: ' ' + 'x'.repeat(maxMessageLength) + ' ' })
+    assert.equal(reply.status, 200)
+    assert.equal(length, maxMessageLength)
+    assert.equal(selected, selectModel())
+    assert.equal(reply.body.model, selected.id)
+    assert.equal(reply.body.truncated, false)
+    assert.equal(reply.body.usage, null)
+    const result = await db.query('SELECT model FROM gateway_usage WHERE id = $1', [reply.body.requestId])
+    assert.equal(result.rows[0].model, selected.id)
+  })
+})
+
+budgetTest('a partial Gemini reply records thinking tokens and consumes a single slot', async (db, key) => {
+  let calls = 0
+  const generate = createGeminiProvider('fixture', async () => {
+    calls++
+    return Response.json({
+      candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Partial answer' }] } }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, thoughtsTokenCount: 10 }
+    })
+  })
+  await withChat(db, key, generate, async send => {
+    const reply = await send()
+    assert.equal(reply.status, 200)
+    const { requestId } = reply.body
+    assert.deepEqual(reply.body, {
+      requestId, model: selectModel().id, text: 'Partial answer', truncated: true,
+      usage: { inputTokens: 100, outputTokens: 60, estimatedUsd: '0.00018000' }
+    })
+    const result = await db.query(
+      'SELECT id, model, status, input_tokens, output_tokens, estimated_usd FROM gateway_usage WHERE key_id = $1',
+      [key.id]
+    )
+    assert.deepEqual(result.rows, [{
+      id: requestId, model: selectModel().id, status: 'success',
+      input_tokens: 100, output_tokens: 60, estimated_usd: '0.00018000'
+    }])
+    assert.equal((await send()).status, 429)
+    assert.equal(calls, 1)
+    assert.equal((await getKeyUsage(db, key.id)).used_requests, 1)
+  })
+})
+
 budgetTest('an unusable response costs one slot and preserves known usage', async (db, key) => {
   let calls = 0
-  async function generate() {
+  const generate = createGeminiProvider('fixture', async () => {
     calls++
-    return { text: '', usage: { inputTokens: 2, outputTokens: 0, estimatedUsd: '0.00001000' } }
-  }
+    return Response.json({
+      candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ thought: true, text: 'hidden' }] } }],
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 0, thoughtsTokenCount: 10 }
+    })
+  })
   await withChat(db, key, generate, async send => {
     assert.equal((await send()).status, 502)
     assert.equal((await send()).status, 429)
@@ -172,7 +227,7 @@ budgetTest('an unusable response costs one slot and preserves known usage', asyn
     const usage = await getKeyUsage(db, key.id)
     assert.equal(usage.used_requests, 1)
     assert.equal(usage.attempts, '1')
-    assert.equal(usage.known_usd, '0.00001000')
+    assert.equal(usage.known_usd, '0.00005500')
   })
 })
 
