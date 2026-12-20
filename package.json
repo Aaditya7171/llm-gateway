@@ -9,7 +9,7 @@
     "key:issue": "node --env-file-if-exists=.env scripts/issue-key.js",
     "key:revoke": "node --env-file-if-exists=.env scripts/revoke-key.js",
     "user:usage": "node --env-file-if-exists=.env scripts/user-usage.js",
-    "test": "node --env-file-if-exists=.env --test"
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1"
   },
   "repository": {
     "type": "git",
