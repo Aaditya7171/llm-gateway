@@ -3,8 +3,13 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test"
+    "start": "node --env-file-if-exists=.env server.js",
+    "db:init": "node --env-file-if-exists=.env scripts/init-db.js",
+    "user:create": "node --env-file-if-exists=.env scripts/create-user.js",
+    "key:issue": "node --env-file-if-exists=.env scripts/issue-key.js",
+    "key:revoke": "node --env-file-if-exists=.env scripts/revoke-key.js",
+    "user:usage": "node --env-file-if-exists=.env scripts/user-usage.js",
+    "test": "node --env-file-if-exists=.env --test"
   },
   "repository": {
     "type": "git",
