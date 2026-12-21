@@ -1,16 +1,10 @@
 # Design decisions
 
-A budget is only useful if the component enforcing it can
-actually prevent the expense.
-
-A caller could skip a local check, use an outdated counter or
-send multiple requests concurrently. Even two correctly
-implemented clients could both believe they have the last
-available attempt.
-
-The gateway holds the provider credential and checks a shared
-PostgreSQL counter before forwarding a request. This gives us
-one place to enforce the limit across all callers.
+I built a chat gateway from scratch using JavaScript, Express
+and PostgreSQL. It runs on Render and routes each message
+to Gemini 3.5 Flash-Lite or Gemini Helium. Each caller uses
+a virtual key with its own request limit and usage history.
+The Gemini credential stays on the server.
 
 ## One request, end to end
 
@@ -50,7 +44,6 @@ I considered `SELECT FOR UPDATE` in an explicit transaction. A [conditional upda
 
 At [Read Committed](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED), a competing update waits and rechecks the limit after the first commits. Requests for the same key can briefly queue, but the lock is released before Gemini is called. The [last-slot test](./test/budget.test.js) gets one `200`, one `429` and exactly one provider call.
 
-### 3. Stop after one provider call
 ### 3. Fail fast when the provider is unavailable
 
 I considered automatic retries, switching to another model and
