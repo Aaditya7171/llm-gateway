@@ -5,7 +5,7 @@ import { selectModel } from '../models.js'
 import { routeMessage } from '../router.js'
 
 test('routine requests and model names stay on the economy tier', () => {
-  for (const message of ['What is SQL?', 'Use gemini-3.8-flash', 'A debugger is a tool.']) {
+  for (const message of ['What is SQL?', 'Use gemini-helium', 'A debugger is a tool.']) {
     const result = routeMessage(message)
     assert.deepEqual(result, { tier: 'economy', score: 0, reason: 'No complexity signals' })
     assert.equal(selectModel(result.tier).id, 'gemini-3.5-flash-lite')
@@ -21,7 +21,7 @@ test('the length boundary moves a two-point task to three only above 1000', () =
   const above = routeMessage(message + 'x')
   assert.equal(above.score, 3)
   assert.equal(above.tier, 'capable')
-  assert.equal(selectModel(above.tier).id, 'gemini-3.8-flash')
+  assert.equal(selectModel(above.tier).id, 'gemini-helium')
 })
 
 test('fenced code counts once without scoring words inside the code', () => {
@@ -51,18 +51,13 @@ test('repeating signals cannot inflate the maximum score or echo private text', 
   assert.equal(routeMessage('Debug debug debugging optimization').score, 2)
 })
 
-test('Flash pricing changes at the UTC boundary without changing routes or prior quotes', () => {
-  const january = Date.UTC(2027, 0, 1)
-  const before = selectModel('capable', january - 1)
-  const after = selectModel('capable', january)
+test('Helium and Flash-Lite price thinking tokens at their own rates with shared limits', () => {
+  const economy = selectModel()
+  const capable = selectModel('capable')
   const counts = { promptTokenCount: 100, candidatesTokenCount: 50, thoughtsTokenCount: 10 }
-  assert.equal(before.id, after.id)
-  assert.equal(readUsage(after, counts).estimatedUsd, '0.00060000')
-  assert.equal(readUsage(before, counts).estimatedUsd, '0.00030000')
-  for (const time of [january - 1, january]) {
-    const economy = selectModel('economy', time)
-    assert.equal(readUsage(economy, counts).estimatedUsd, '0.00018000')
-    assert.equal(economy.timeoutMs, selectModel('capable', time).timeoutMs)
-    assert.equal(economy.maxOutputTokens, selectModel('capable', time).maxOutputTokens)
-  }
+  assert.equal(readUsage(economy, counts).estimatedUsd, '0.00018000')
+  assert.equal(readUsage(capable, counts).estimatedUsd, '0.00060000')
+  assert.equal(readUsage(capable, { promptTokenCount: 39, candidatesTokenCount: 13 }).estimatedUsd, '0.00015600')
+  assert.equal(economy.timeoutMs, capable.timeoutMs)
+  assert.equal(economy.maxOutputTokens, capable.maxOutputTokens)
 })

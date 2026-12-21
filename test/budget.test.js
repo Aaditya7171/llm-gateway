@@ -4,7 +4,6 @@ import { once } from 'node:events'
 import test from 'node:test'
 import { createApp } from '../app.js'
 import { finishRequest, reserveRequest } from '../budget.js'
-import { calculateCost } from '../cost.js'
 import { createGeminiProvider } from '../gemini.js'
 import { maxMessageLength, selectModel } from '../models.js'
 import { createUser, getKeyUsage, initSchema, issueKey, openDb, revokeKey } from '../db.js'
@@ -354,7 +353,8 @@ budgetTest('both tiers share one key budget and retain their own model and price
       tier: 'capable', score: 4, reason: 'Fenced code, Debugging or optimization'
     })
     const models = [selectModel('economy'), selectModel('capable')]
-    const prices = models.map(model => calculateCost(model, 100, 60))
+    assert.equal(models[1].id, 'gemini-helium')
+    const prices = ['0.00018000', '0.00060000']
     assert.equal((await send({ message: 'Optimize SQL and explain why' })).status, 429)
     assert.deepEqual(calls, models.map(model =>
       `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`
@@ -374,7 +374,7 @@ budgetTest('both tiers share one key budget and retain their own model and price
     assert.deepEqual(await readUsage(), {
       limit: 2, used: 2, remaining: 0, successful: 2, failed: 0, pending: 0,
       unpriced: 0, inputTokens: 200, outputTokens: 120,
-      estimatedUsd: (Number(prices[0]) + Number(prices[1])).toFixed(8)
+      estimatedUsd: '0.00078000'
     })
   })
 }, 2)

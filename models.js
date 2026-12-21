@@ -9,7 +9,7 @@ function readLimit(name, maximum) {
 
 const limits = {
   timeoutMs: readLimit('GEMINI_TIMEOUT_MS', 60000),
-  maxOutputTokens: readLimit('GEMINI_MAX_OUTPUT_TOKENS', 2048)
+  maxOutputTokens: readLimit('GEMINI_MAX_OUTPUT_TOKENS', 1024)
 }
 
 const flashLite = Object.freeze({
@@ -19,22 +19,15 @@ const flashLite = Object.freeze({
   outputPricePerMillion: 2.50
 })
 
-const flash = Object.freeze({
+const helium = Object.freeze({
   ...limits,
-  id: 'gemini-3.8-flash',
-  inputPricePerMillion: 0.75,
-  outputPricePerMillion: 3.75
-})
-
-const flashFrom2027 = Object.freeze({
-  ...flash,
+  id: 'gemini-helium',
   inputPricePerMillion: 1.50,
   outputPricePerMillion: 7.50
 })
 
 export const maxMessageLength = 4000
 
-export function selectModel(tier = 'economy', now = Date.now()) {
-  if (tier === 'capable') return now < Date.UTC(2027, 0, 1) ? flash : flashFrom2027
-  return flashLite
+export function selectModel(tier = 'economy') {
+  return tier === 'capable' ? helium : flashLite
 }
