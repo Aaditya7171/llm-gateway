@@ -6,13 +6,6 @@ Send a message to Gemini with a gateway key. The gateway picks a model, enforces
 
 ## Try the deployed gateway
 
-A dedicated reviewer key with a 20-request budget is shared
-privately with the submission. Use it as the Bearer token for
-both `/chat` and `/usage`.
-``` bash
-gw_14e730945fad8b27a04c93997becd5cf93a593c2d05a71dc8ff619cafef57817
-```
-
 In Bash or Git Bash, paste your private `gw_` key when prompted. Each chat can use one attempt.
 
 ```bash
