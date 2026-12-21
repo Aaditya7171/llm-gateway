@@ -8,8 +8,8 @@ function readLimit(name, maximum) {
 }
 
 const limits = {
-  timeoutMs: readLimit('GEMINI_TIMEOUT_MS', 30000),
-  maxOutputTokens: readLimit('GEMINI_MAX_OUTPUT_TOKENS', 1024)
+  timeoutMs: readLimit('GEMINI_TIMEOUT_MS', 60000),
+  maxOutputTokens: readLimit('GEMINI_MAX_OUTPUT_TOKENS', 2048)
 }
 
 const flashLite = Object.freeze({
