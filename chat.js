@@ -1,5 +1,6 @@
 import { finishRequest, reserveRequest } from './budget.js'
 import { maxMessageLength, selectModel } from './models.js'
+import { routeMessage } from './router.js'
 
 const temporaryStatuses = [429, 500, 502, 503, 504]
 
@@ -27,7 +28,8 @@ export function createChatHandler({ db, generate }) {
       return response.status(400).json({ error: 'Invalid message' })
     }
 
-    const model = selectModel()
+    const routing = routeMessage(message)
+    const model = selectModel(routing.tier)
     try {
       const reservation = await reserveRequest(db, request.gatewayKey.id, model.id)
       if (reservation.error === 'inactive') {
@@ -50,6 +52,7 @@ export function createChatHandler({ db, generate }) {
       response.json({
         requestId,
         model: model.id,
+        routing,
         text: result.text,
         truncated: result.truncated,
         usage: result.usage ?? null
