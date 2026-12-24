@@ -1,54 +1,62 @@
-# RentOk LLM Gateway
+# LLM Gateway
 
-Send a message to Gemini with a gateway key. The gateway picks a model, enforces the key’s request limit and records estimated spend in PostgreSQL.
+An API built with Node.js, Express and PostgreSQL. Send a prompt and the gateway picks one of two Gemini models, explains the choice and tracks usage for your key.
 
-[Live health check](https://rentok-llm-gateway-yim0.onrender.com/health) · [Source code](https://github.com/Aaditya7171/llm_gateway) · [Decisions](./DECISIONS.md) · [AI log](./AI-LOG.md)
+**Under development.** The API works today. I’m building a browser playground where you can follow a request step by step and try examples without a key.
 
-## Try the deployed gateway
+## What works today
 
-In Bash or Git Bash, paste your private `gw_` key when prompted. Each chat can use one attempt.
+- Issue and revoke gateway keys while keeping the Gemini API key on the server.
+- Route prompts using simple rules for code, debugging and multi-step tasks.
+- Enforce per-key request limits, even when two requests compete for the last slot.
+- Track token counts, estimated cost and failed attempts in PostgreSQL.
+
+## Try it
+
+[Check the hosted API](https://rentok-llm-gateway-yim0.onrender.com/health) without a key. This checks whether the server responds.
+
+If you have a gateway key for the hosted API, run this in Bash or Git Bash.
 
 ```bash
 BASE=https://rentok-llm-gateway-yim0.onrender.com
 read -rsp 'Gateway key: ' GATEWAY_KEY
 echo
-```
 
-```bash
-curl -sS -w '\n' "$BASE/chat" \
+curl -sS "$BASE/chat" \
   -H "Authorization: Bearer $GATEWAY_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"message":"Debug this function:\n```js\nfunction add(a,b){return a-b}\n```"}'
+  -d '{"message":"What is SQL?"}'
 
-curl -sS -w '\n' "$BASE/usage" -H "Authorization: Bearer $GATEWAY_KEY"
+curl -sS "$BASE/usage" -H "Authorization: Bearer $GATEWAY_KEY"
 ```
 
-The code block and the request to debug it score **4** together. The gateway selects `gemini-helium`. For the economy tier, try `{"message":"What is SQL?"}`. It scores **0** and goes to `gemini-3.5-flash-lite`.
+Try changing the prompt to `Optimize this query, then explain why.` Compare the routing score, reason and model in the two replies.
 
-| Endpoint | What to expect |
-| --- | --- |
-| `GET /health` | Public. Checks that the server responds. It skips PostgreSQL and Gemini. |
-| `POST /chat` | Send only `message` (1–4,000 characters after trimming). Returns the answer, model, routing reason and usage. Check `truncated` for a partial answer. |
-| `GET /usage` | Shows this key’s used and remaining attempts, outcomes, tokens and estimated USD. If `unpriced` is positive, some costs are unknown. |
-
-Both models share one budget. Bad input (`400`) and invalid keys (`401`) cost no attempts. Once reserved, a slot counts even if Gemini fails. At the limit, chat returns `429` and you can still read usage.
+Each reserved request uses one attempt, even if Gemini times out. Once the key reaches its limit, chat returns `429`. You can still check usage.
 
 ## Run locally
 
-Use Node.js 24, npm and an empty PostgreSQL database. From the repository root, run `npm ci` and copy `.env.example` to `.env`. Set `DATABASE_URL` and `GEMINI_API_KEY` privately. Keep both out of Git.
+Use Node.js 24 and an empty PostgreSQL database. From the repository root, run the following commands.
+
+```bash
+npm ci
+cp .env.example .env
+```
+
+Set `DATABASE_URL` and `GEMINI_API_KEY` in your local `.env`, then create an owner.
 
 ```bash
 npm run db:init
 npm run user:create -- "Mira" mira@example.com
 ```
 
-Replace `1` below with the **user ID** just printed. Save the gateway key when it appears. It’s shown only once.
+Replace `1` with the owner ID printed above. Save the gateway key when it appears. It’s shown only once.
 
 ```bash
 npm run key:issue -- 1 "Demo" 10
 npm start
 ```
 
-In a second terminal, use the same curl example with `BASE=http://localhost:3000` and your local key.
+In a second terminal, repeat the example with `BASE=http://localhost:3000` and your local gateway key.
 
-Run `npm test` with a separate `TEST_DATABASE_URL` for the full suite. Without it, database tests are skipped. Tests use simulated Gemini replies.
+Run `npm test` with a separate `TEST_DATABASE_URL` for the full suite. Tests use simulated Gemini replies.

@@ -1,0 +1,14 @@
+@theme {
+  --font-sans: 'Geist Variable', system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', monospace;
+
+  --color-background: #101014;
+  --color-foreground: #f4f3fa;
+  --color-card: #17171d;
+  --color-muted: #22222c;
+  --color-muted-foreground: #acaab9;
+  --color-border: #31313b;
+  --color-primary: #c1adff;
+  --color-primary-foreground: #211839;
+  --color-ring: var(--color-primary);
+}
