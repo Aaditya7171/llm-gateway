@@ -2,7 +2,7 @@
 
 An API built with Node.js, Express and PostgreSQL. Send a prompt and the gateway picks one of two Gemini models, explains the choice and tracks usage for your key.
 
-**Under development.** The API works today. I’m building a browser playground where you can follow a request step by step and try examples without a key.
+The browser Playground currently shows a static request and lifecycle preview. Sending requests from the Playground is still in development.
 
 ## What works today
 
@@ -13,12 +13,17 @@ An API built with Node.js, Express and PostgreSQL. Send a prompt and the gateway
 
 ## Try it
 
-[Check the hosted API](https://rentok-llm-gateway-yim0.onrender.com/health) without a key. This checks whether the server responds.
+| Service | Hosting URL |
+| --- | --- 
+| Playground | [llmgateway.voidaditya.in](https://llmgateway.voidaditya.in/) |
+| API health check | [api.llmgateway.voidaditya.in/health](https://api.llmgateway.voidaditya.in/health) |
+
+The health check confirms the API server responds and is accessible without a key.
 
 If you have a gateway key for the hosted API, run this in Bash or Git Bash.
 
 ```bash
-BASE=https://rentok-llm-gateway-yim0.onrender.com
+BASE=https://api.llmgateway.voidaditya.in
 read -rsp 'Gateway key: ' GATEWAY_KEY
 echo
 
@@ -35,6 +40,8 @@ Try changing the prompt to `Optimize this query, then explain why.` Compare the 
 Each reserved request uses one attempt, even if Gemini times out. Once the key reaches its limit, chat returns `429`. You can still check usage.
 
 ## Run locally
+
+For the frontend, see the [Playground setup](web/README.md).
 
 Use Node.js 24 and an empty PostgreSQL database. From the repository root, run the following commands.
 
